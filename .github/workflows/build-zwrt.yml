@@ -15,15 +15,46 @@ on:
         description: "同时编译全部 kmod 并打包（自建 kmod 源用，需 next 最新代码）"
         type: boolean
         default: false
-  # 需要每周自动同步上游并无条件发布时，取消下面两行注释
-  # schedule:
-  #   - cron: "0 20 * * 0"
+  # 持续编译：每天 20:00（北京时间）自动检查上游 fxfall/ZWRT:next，有新版才编译
+  schedule:
+    - cron: "0 12 * * *"
 
 permissions:
   contents: write
 
 jobs:
+  # 定时任务先判断上游有没有新提交，没更新就不重复编译
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      need_build: ${{ steps.c.outputs.need_build }}
+    steps:
+      - name: Check upstream fxfall/ZWRT:next
+        id: c
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHA=$(git ls-remote https://github.com/fxfall/ZWRT.git refs/heads/next | cut -f1)
+          SHORT=${SHA:0:7}
+          echo "上游 next = ${SHORT}"
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            HIT=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 30 2>/dev/null | grep -c "${SHORT}" || true)
+            if [ "${HIT:-0}" -gt 0 ]; then
+              echo "已有 ${SHORT} 的成品，跳过编译"
+              echo "need_build=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "发现新提交，开始编译"
+              echo "need_build=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "手动触发，直接编译"
+            echo "need_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: check
+    if: needs.check.outputs.need_build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:
